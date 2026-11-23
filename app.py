@@ -109,6 +109,36 @@ WHERE
   AND p.key || '-' || parent.key_num IS NULL
 """
 
+WEEKLY_FLOW_QUERY = """
+SELECT
+  p.key || '-' || i.key_num AS issue_code,
+  us1.name AS reporter,
+  'https://tulip.prestisa.id/projects/' || p.id || '/issue/' || p.key || '-' || i.key_num AS issue_link,
+  wn.name AS to_status,
+  ia.created_at,
+  wcur.name AS current_status,
+  (
+    SELECT MAX(ia2.created_at) FROM issue_activities ia2
+    WHERE ia2.issue_id = i.id AND ia2.field_name = 'status_id'
+  ) AS last_status_change
+FROM issue_activities ia
+JOIN issues i ON i.id = ia.issue_id
+LEFT JOIN projects p ON i.project_id = p.id
+LEFT JOIN users us1 ON us1.id = i.reporter_id
+LEFT JOIN issue_types itp ON itp.id = i.type_id
+LEFT JOIN workflow_statuses wn ON wn.id = (ia.new_value #>> '{}')
+LEFT JOIN workflow_statuses wcur ON wcur.id = i.status_id
+WHERE ia.field_name = 'status_id'
+  AND wn.name IN ('Ready For QA', 'Done QA')
+  AND ia.created_at >= %(start)s
+  AND i.parent_issue_id IS NULL
+  AND (itp.name != 'Sub-task' OR itp.name IS NULL)
+  AND i.deleted_at IS NULL
+ORDER BY ia.created_at
+"""
+
+HARI_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+
 
 def clear_proof_state():
     for key in list(st.session_state.keys()):
@@ -871,6 +901,71 @@ def page_summary():
                             st.caption(f"{main_count} tiket, {subtask_count} subtask")
             else:
                 st.caption("Tidak ada tiket.")
+
+    render_weekly_flow()
+
+
+def render_weekly_flow():
+    st.divider()
+    st.subheader("Alur QA 7 Hari Terakhir")
+    st.caption(
+        "Tiket parent per hari: berapa yang masuk Ready For QA, berapa yang jadi Done QA, "
+        "dan berapa yang ngambang (masuk Ready For QA hari itu dan sampai sekarang "
+        "statusnya belum berubah sama sekali)."
+    )
+
+    today = datetime.now(JAKARTA_TZ).date()
+    days = [today - timedelta(days=i) for i in range(6, -1, -1)]
+    start = datetime.combine(days[0], time.min, JAKARTA_TZ)
+
+    with st.spinner("Memuat alur QA..."):
+        rows = cached_query(WEEKLY_FLOW_QUERY, {"start": start})
+
+    ready = defaultdict(dict)
+    done = defaultdict(dict)
+    stuck = defaultdict(dict)
+    for code, reporter, link, to_status, ts, current, last_change in rows:
+        d = ts.astimezone(JAKARTA_TZ).date()
+        if to_status == "Ready For QA":
+            ready[d][code] = (reporter, link)
+            if current == "Ready For QA" and last_change == ts:
+                stuck[d][code] = (reporter, link)
+        else:
+            done[d][code] = (reporter, link)
+
+    total_ready = sum(len(ready[d]) for d in days)
+    total_done = sum(len(done[d]) for d in days)
+    total_stuck = sum(len(stuck[d]) for d in days)
+
+    m1, m2, m3 = st.columns(3)
+    with m1, st.container(border=True):
+        st.metric("Masuk Ready For QA", total_ready)
+    with m2, st.container(border=True):
+        st.metric("Jadi Done QA", total_done)
+    with m3, st.container(border=True):
+        st.metric("Ngambang", total_stuck)
+
+    table = [
+        {
+            "Tanggal": f"{HARI_ID[d.weekday()]}, {d.strftime('%d %b')}",
+            "Masuk Ready For QA": len(ready[d]),
+            "Jadi Done QA": len(done[d]),
+            "Ngambang": len(stuck[d]),
+        }
+        for d in days
+    ]
+    st.dataframe(table, hide_index=True, width="stretch")
+
+    with st.expander(f"Lihat tiket yang ngambang ({total_stuck})"):
+        if not total_stuck:
+            st.caption("Tidak ada tiket yang ngambang.")
+        for d in days:
+            if not stuck[d]:
+                continue
+            age = (today - d).days
+            st.write(f"**{HARI_ID[d.weekday()]}, {d.strftime('%d %b')}** (sudah {age} hari)")
+            for code, (reporter, link) in stuck[d].items():
+                st.markdown(f"- [{code}]({link}) — {reporter or '(Tanpa Reporter)'}")
 
 
 def page_admin(admin_email):
