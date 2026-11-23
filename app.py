@@ -131,6 +131,7 @@ LEFT JOIN workflow_statuses wcur ON wcur.id = i.status_id
 WHERE ia.field_name = 'status_id'
   AND wn.name IN ('Ready For QA', 'Done QA')
   AND ia.created_at >= %(start)s
+  AND ia.created_at < %(end)s
   AND i.parent_issue_id IS NULL
   AND (itp.name != 'Sub-task' OR itp.name IS NULL)
   AND i.deleted_at IS NULL
@@ -905,9 +906,12 @@ def page_summary():
     render_weekly_flow()
 
 
+FLOW_RANGE_OPTIONS = ["Hari ini", "7 hari terakhir", "1 bulan terakhir", "Atur tanggal sendiri"]
+
+
 def render_weekly_flow():
     st.divider()
-    st.subheader("Alur QA 7 Hari Terakhir")
+    st.subheader("Alur QA")
     st.caption(
         "Tiket parent per hari: berapa yang masuk Ready For QA, berapa yang jadi Done QA, "
         "dan berapa yang ngambang (masuk Ready For QA hari itu dan sampai sekarang "
@@ -915,11 +919,38 @@ def render_weekly_flow():
     )
 
     today = datetime.now(JAKARTA_TZ).date()
-    days = [today - timedelta(days=i) for i in range(6, -1, -1)]
-    start = datetime.combine(days[0], time.min, JAKARTA_TZ)
+    range_choice = st.radio(
+        "Periode",
+        FLOW_RANGE_OPTIONS,
+        index=1,
+        horizontal=True,
+        key="flow_range",
+    )
+    if range_choice == "Hari ini":
+        first_day, last_day = today, today
+    elif range_choice == "7 hari terakhir":
+        first_day, last_day = today - timedelta(days=6), today
+    elif range_choice == "1 bulan terakhir":
+        first_day, last_day = today - timedelta(days=29), today
+    else:
+        picked = st.date_input(
+            "Pilih rentang tanggal",
+            value=(today - timedelta(days=6), today),
+            max_value=today,
+            format="DD/MM/YYYY",
+            key="flow_custom_range",
+        )
+        if not isinstance(picked, (list, tuple)) or len(picked) != 2:
+            st.info("Pilih tanggal awal dan tanggal akhir.")
+            return
+        first_day, last_day = picked
+
+    days = [first_day + timedelta(days=i) for i in range((last_day - first_day).days + 1)]
+    start = datetime.combine(first_day, time.min, JAKARTA_TZ)
+    end = datetime.combine(last_day + timedelta(days=1), time.min, JAKARTA_TZ)
 
     with st.spinner("Memuat alur QA..."):
-        rows = cached_query(WEEKLY_FLOW_QUERY, {"start": start})
+        rows = cached_query(WEEKLY_FLOW_QUERY, {"start": start, "end": end})
 
     ready = defaultdict(dict)
     done = defaultdict(dict)
