@@ -120,7 +120,16 @@ SELECT
   (
     SELECT MAX(ia2.created_at) FROM issue_activities ia2
     WHERE ia2.issue_id = i.id AND ia2.field_name = 'status_id'
-  ) AS last_status_change
+  ) AS last_status_change,
+  (
+    SELECT COUNT(*) FROM issues s
+    WHERE s.parent_issue_id = i.id AND s.deleted_at IS NULL
+  ) AS subtask_count,
+  (
+    SELECT COALESCE(SUM(s.story_points), 0) FROM issues s
+    WHERE s.parent_issue_id = i.id AND s.deleted_at IS NULL
+  ) AS subtask_points,
+  i.story_points AS parent_points
 FROM issue_activities ia
 JOIN issues i ON i.id = ia.issue_id
 LEFT JOIN projects p ON i.project_id = p.id
@@ -955,38 +964,51 @@ def render_weekly_flow():
     ready = defaultdict(dict)
     done = defaultdict(dict)
     stuck = defaultdict(dict)
-    for code, reporter, link, to_status, ts, current, last_change in rows:
+    for (
+        code, reporter, link, to_status, ts, current, last_change,
+        subtask_count, subtask_points, parent_points,
+    ) in rows:
         d = ts.astimezone(JAKARTA_TZ).date()
+        # Story hour lives in story_points; subtasks carry it reliably, parents often don't.
+        story_hour = subtask_points if subtask_count else (parent_points or 0)
+        ticket = (reporter, link, subtask_count, story_hour)
         if to_status == "Ready For QA":
-            ready[d][code] = (reporter, link)
+            ready[d][code] = ticket
             if current == "Ready For QA" and last_change == ts:
-                stuck[d][code] = (reporter, link)
+                stuck[d][code] = ticket
         else:
-            done[d][code] = (reporter, link)
+            done[d][code] = ticket
 
-    total_ready = sum(len(ready[d]) for d in days)
-    total_done = sum(len(done[d]) for d in days)
-    total_stuck = sum(len(stuck[d]) for d in days)
+    def totals(bucket, day_list):
+        tickets = [t for d in day_list for t in bucket[d].values()]
+        return len(tickets), sum(t[2] for t in tickets), sum(t[3] for t in tickets)
 
-    m1, m2, m3 = st.columns(3)
-    with m1, st.container(border=True):
-        st.metric("Masuk Ready For QA", total_ready)
-    with m2, st.container(border=True):
-        st.metric("Jadi Done QA", total_done)
-    with m3, st.container(border=True):
-        st.metric("Ngambang", total_stuck)
+    def cell(bucket, d):
+        n, subs, hours = totals(bucket, [d])
+        return f"{n} ({subs} subtask · {hours} SH)" if n else "0"
+
+    for col, label, bucket in zip(
+        st.columns(3),
+        ["Masuk Ready For QA", "Jadi Done QA", "Ngambang"],
+        [ready, done, stuck],
+    ):
+        n, subs, hours = totals(bucket, days)
+        with col, st.container(border=True):
+            st.metric(label, f"{n} Tiket", f"{subs} Subtask · {hours} Story Hour", delta_color="off")
 
     table = [
         {
             "Tanggal": f"{HARI_ID[d.weekday()]}, {d.strftime('%d %b')}",
-            "Masuk Ready For QA": len(ready[d]),
-            "Jadi Done QA": len(done[d]),
-            "Ngambang": len(stuck[d]),
+            "Masuk Ready For QA": cell(ready, d),
+            "Jadi Done QA": cell(done, d),
+            "Ngambang": cell(stuck, d),
         }
         for d in days
     ]
     st.dataframe(table, hide_index=True, width="stretch")
+    st.caption("SH = Story Hour (jumlah story point subtask; parent tanpa subtask pakai story point parent).")
 
+    total_stuck = totals(stuck, days)[0]
     with st.expander(f"Lihat tiket yang ngambang ({total_stuck})"):
         if not total_stuck:
             st.caption("Tidak ada tiket yang ngambang.")
@@ -995,8 +1017,11 @@ def render_weekly_flow():
                 continue
             age = (today - d).days
             st.write(f"**{HARI_ID[d.weekday()]}, {d.strftime('%d %b')}** (sudah {age} hari)")
-            for code, (reporter, link) in stuck[d].items():
-                st.markdown(f"- [{code}]({link}) — {reporter or '(Tanpa Reporter)'}")
+            for code, (reporter, link, subs, hours) in stuck[d].items():
+                st.markdown(
+                    f"- [{code}]({link}) — {reporter or '(Tanpa Reporter)'} "
+                    f"· {subs} subtask · {hours} SH"
+                )
 
 
 def page_admin(admin_email):
