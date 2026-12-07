@@ -987,14 +987,35 @@ def render_weekly_flow():
         n, subs, hours = totals(bucket, [d])
         return f"{n} ({subs} subtask · {hours} SH)" if n else "0"
 
+    # Average over working days so empty weekends don't drag it down.
+    workdays = [d for d in days if d.weekday() < 5] or days
+
+    def fmt(x):
+        s = f"{x:.1f}"
+        return (s[:-2] if s.endswith(".0") else s).replace(".", ",")
+
+    def averages(bucket):
+        n, subs, hours = totals(bucket, days)
+        k = len(workdays)
+        return n / k, subs / k, hours / k
+
     for col, label, bucket in zip(
         st.columns(3),
         ["Masuk Ready For QA", "Jadi Done QA", "Ngambang"],
         [ready, done, stuck],
     ):
         n, subs, hours = totals(bucket, days)
+        avg_n, avg_subs, avg_hours = averages(bucket)
         with col, st.container(border=True):
             st.metric(label, f"{n} Tiket", f"{subs} Subtask · {hours} Story Hour", delta_color="off")
+            st.caption(
+                f"Rata-rata per hari kerja: {fmt(avg_n)} tiket · "
+                f"{fmt(avg_subs)} subtask · {fmt(avg_hours)} SH"
+            )
+
+    def avg_cell(bucket):
+        avg_n, avg_subs, avg_hours = averages(bucket)
+        return f"{fmt(avg_n)} ({fmt(avg_subs)} subtask · {fmt(avg_hours)} SH)"
 
     table = [
         {
@@ -1005,8 +1026,20 @@ def render_weekly_flow():
         }
         for d in days
     ]
+    if len(days) > 1:
+        table.append(
+            {
+                "Tanggal": f"Rata-rata/hari kerja ({len(workdays)} hari)",
+                "Masuk Ready For QA": avg_cell(ready),
+                "Jadi Done QA": avg_cell(done),
+                "Ngambang": avg_cell(stuck),
+            }
+        )
     st.dataframe(table, hide_index=True, width="stretch")
-    st.caption("SH = Story Hour (jumlah story point subtask; parent tanpa subtask pakai story point parent).")
+    st.caption(
+        "SH = Story Hour (jumlah story point subtask; parent tanpa subtask pakai story point "
+        "parent). Rata-rata dihitung per hari kerja (Senin–Jumat) dalam periode yang dipilih."
+    )
 
     total_stuck = totals(stuck, days)[0]
     with st.expander(f"Lihat tiket yang ngambang ({total_stuck})"):
