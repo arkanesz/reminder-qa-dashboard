@@ -138,7 +138,7 @@ LEFT JOIN issue_types itp ON itp.id = i.type_id
 LEFT JOIN workflow_statuses wn ON wn.id = (ia.new_value #>> '{}')
 LEFT JOIN workflow_statuses wcur ON wcur.id = i.status_id
 WHERE ia.field_name = 'status_id'
-  AND wn.name IN ('Ready For QA', 'Done QA')
+  AND wn.name IN ('Ready For QA', 'Done QA', 'Revision', 'Pending QA')
   AND ia.created_at >= %(start)s
   AND ia.created_at < %(end)s
   AND i.parent_issue_id IS NULL
@@ -916,6 +916,7 @@ def page_summary():
 
 
 FLOW_RANGE_OPTIONS = ["Hari ini", "7 hari terakhir", "1 bulan terakhir", "Atur tanggal sendiri"]
+STUCK_STATUSES = ["Ready For QA", "Revision", "Pending QA"]
 
 
 def render_weekly_flow():
@@ -923,8 +924,8 @@ def render_weekly_flow():
     st.subheader("Alur QA")
     st.caption(
         "Tiket parent per hari: berapa yang masuk Ready For QA, berapa yang jadi Done QA, "
-        "dan berapa yang ngambang (masuk Ready For QA hari itu dan sampai sekarang "
-        "statusnya belum berubah sama sekali)."
+        "dan berapa yang ngambang (masuk Ready For QA, Revision, atau Pending QA hari itu "
+        "dan sampai sekarang statusnya belum berubah sama sekali)."
     )
 
     today = datetime.now(JAKARTA_TZ).date()
@@ -971,13 +972,14 @@ def render_weekly_flow():
         d = ts.astimezone(JAKARTA_TZ).date()
         # Story hour lives in story_points; subtasks carry it reliably, parents often don't.
         story_hour = subtask_points if subtask_count else (parent_points or 0)
-        ticket = (reporter, link, subtask_count, story_hour)
+        ticket = (reporter, link, subtask_count, story_hour, to_status)
+        if to_status == "Done QA":
+            done[d][code] = ticket
+            continue
         if to_status == "Ready For QA":
             ready[d][code] = ticket
-            if current == "Ready For QA" and last_change == ts:
-                stuck[d][code] = ticket
-        else:
-            done[d][code] = ticket
+        if current == to_status and last_change == ts:
+            stuck[d][code] = ticket
 
     def totals(bucket, day_list):
         tickets = [t for d in day_list for t in bucket[d].values()]
@@ -1012,6 +1014,18 @@ def render_weekly_flow():
                 f"Rata-rata per hari kerja: {fmt(avg_n)} tiket · "
                 f"{fmt(avg_subs)} subtask · {fmt(avg_hours)} SH"
             )
+            if bucket is stuck and n:
+                per_status = defaultdict(int)
+                for d in days:
+                    for t in stuck[d].values():
+                        per_status[t[4]] += 1
+                st.caption(
+                    " · ".join(
+                        f"{s}: {per_status[s]}"
+                        for s in STUCK_STATUSES
+                        if per_status[s]
+                    )
+                )
 
     def avg_cell(bucket):
         avg_n, avg_subs, avg_hours = averages(bucket)
@@ -1050,9 +1064,9 @@ def render_weekly_flow():
                 continue
             age = (today - d).days
             st.write(f"**{HARI_ID[d.weekday()]}, {d.strftime('%d %b')}** (sudah {age} hari)")
-            for code, (reporter, link, subs, hours) in stuck[d].items():
+            for code, (reporter, link, subs, hours, status) in stuck[d].items():
                 st.markdown(
-                    f"- [{code}]({link}) — {reporter or '(Tanpa Reporter)'} "
+                    f"- [{code}]({link}) `{status}` — {reporter or '(Tanpa Reporter)'} "
                     f"· {subs} subtask · {hours} SH"
                 )
 
