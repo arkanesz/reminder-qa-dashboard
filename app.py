@@ -197,6 +197,95 @@ def build_wa_message(issue_code, title, status, days, hours, minutes, issue_link
     )
 
 
+def build_bulk_wa_message(reporter, tickets):
+    lines = [
+        f"Halo {reporter}, mau follow up {len(tickets)} tiket berikut yang statusnya "
+        f"belum ada perubahan:",
+        "",
+    ]
+    for n, (issue_code, title, status, issue_link, days, hours, minutes) in enumerate(tickets, 1):
+        lines.append(f"{n}. [{issue_code}] {title}")
+        lines.append(f"   Status: {status}, sudah H+{days} hari {hours} jam {minutes} menit")
+        lines.append(f"   Link: {issue_link}")
+    lines += [
+        "",
+        "Mohon dibantu segera di-cek dan di-update progressnya ya.",
+        "Jika ada kendala karena tidak bisa testing (contoh: meeting atau halangan lainnya), "
+        "tolong kabari. Jika tidak ada kabar hingga jam kerja berakhir, maka akan "
+        "dieskalasi ke management. Terima kasih!",
+    ]
+    return "\n".join(lines)
+
+
+def render_bulk_wa(reporter, tickets, current_user_email, phone_map, saved_phone_map):
+    by_code = {t[0]: t for t in tickets}
+    with st.expander(f"📨 Kirim follow-up gabungan ke {reporter} ({len(tickets)} tiket)"):
+        selected = st.multiselect(
+            "Tiket yang dimasukkan ke pesan",
+            list(by_code),
+            default=list(by_code),
+            format_func=lambda code: f"{code} — {by_code[code][1][:60]}",
+            key=f"bulk_sel_{reporter}",
+        )
+        if not selected:
+            st.caption("Pilih minimal 1 tiket.")
+            return
+
+        phone_state_key = f"saved_phone_{reporter}"
+        if phone_state_key not in st.session_state:
+            st.session_state[phone_state_key] = saved_phone_map.get(reporter)
+        saved_phone = st.session_state[phone_state_key]
+
+        wa_number = st.text_input(
+            "Nomor WhatsApp reporter",
+            value=format_wa_number(saved_phone or phone_map.get(reporter, "")),
+            key=f"bulk_wa_num_{reporter}",
+        )
+        chosen = [by_code[c] for c in selected]
+        # Key includes the selection so the drafted message follows ticket changes.
+        wa_message = st.text_area(
+            "Pesan",
+            value=build_bulk_wa_message(reporter, chosen),
+            key=f"bulk_wa_msg_{reporter}_{'-'.join(selected)}",
+            height=260,
+        )
+        if not wa_number:
+            st.caption("Isi nomor WA dulu untuk mengaktifkan tombol kirim.")
+            return
+
+        formatted_number = format_wa_number(wa_number)
+        if formatted_number and formatted_number != saved_phone:
+            backend.save_reporter_phone(reporter, formatted_number)
+            cached_reporter_phones.clear()
+            st.session_state[phone_state_key] = formatted_number
+
+        col_send, col_mark = st.columns(2)
+        with col_send:
+            st.link_button(
+                f"Kirim WA ke Reporter ({len(selected)} tiket)",
+                f"https://wa.me/{formatted_number}?text={urllib.parse.quote(wa_message)}",
+            )
+        with col_mark:
+            if st.button(
+                f"✅ Tandai sudah dikirim ({len(selected)} tiket)",
+                key=f"bulk_mark_sent_{reporter}",
+            ):
+                for code in selected:
+                    new_id, sent_at = backend.log_wa_sent(
+                        code, reporter, formatted_number, wa_message, current_user_email
+                    )
+                    state_key = f"wa_log_state_{code}"
+                    if state_key in st.session_state and new_id not in {
+                        w[0] for w in st.session_state[state_key]
+                    }:
+                        st.session_state[state_key].append(
+                            (new_id, reporter, formatted_number, wa_message, current_user_email, sent_at)
+                        )
+                cached_wa_log_batch.clear()
+                st.toast(f"Dicatat di riwayat kirim WA untuk {len(selected)} tiket.", icon="✅")
+                st.rerun()
+
+
 @st.fragment
 def render_followup_section(
     issue_code,
@@ -596,18 +685,26 @@ def page_done_qa():
                     st.warning("Reporter belum komen sejak status jadi Done QA — belum memenuhi syarat rilis.")
 
 
-def render_ticket_list_page(
-    current_user_email,
-    page_title,
-    page_description,
-    min_hours,
-    max_hours,
-    key_prefix,
-    telegram_title,
-    empty_message,
-):
-    st.header(page_title)
-    st.caption(page_description)
+FOLLOWUP_CATEGORIES = {
+    "Semua": (0, None, "Tiket Mangkrak & Warning"),
+    "🔥 Mangkrak (≥ 24 jam)": (24, None, "Tiket Mangkrak > 24 Jam"),
+    "⏳ Warning (< 24 jam)": (0, 24, "Tiket Warning < 24 Jam"),
+}
+
+
+def page_followup(current_user_email):
+    key_prefix = "followup"
+    st.header("Tiket Mangkrak & Warning")
+    st.caption(
+        "Tiket yang statusnya belum berubah sejak terakhir diubah. 🔥 Mangkrak = sudah 24 jam "
+        "atau lebih, perlu segera di-follow-up. ⏳ Warning = kurang dari 24 jam, mulai dipantau. "
+        "Reporter dengan 2 tiket atau lebih bisa dikirimi satu pesan WA gabungan."
+    )
+
+    category = st.radio(
+        "Kategori", list(FOLLOWUP_CATEGORIES), horizontal=True, key=f"category_{key_prefix}"
+    )
+    min_hours, max_hours, telegram_title = FOLLOWUP_CATEGORIES[category]
 
     selected_statuses = st.multiselect(
         "Filter status",
@@ -688,15 +785,18 @@ def render_ticket_list_page(
         telegram_bot_caption()
 
     if not grouped:
-        st.info(empty_message)
+        st.info("Tidak ada tiket untuk kategori dan filter ini.")
         return
 
     for reporter, tickets in grouped.items():
         st.subheader(reporter)
+        if len(tickets) >= 2:
+            render_bulk_wa(reporter, tickets, current_user_email, phone_map, saved_phone_map)
         for issue_code, title, status, issue_link, days, hours, minutes in tickets:
             ticket_proofs = followups_by_code.get(issue_code, [])
             ticket_wa_log = wa_log_by_code.get(issue_code, [])
-            base_label = f"[{issue_code}] {title} - {status} (H+{days}h {hours}j {minutes}m)"
+            badge = "🔥" if days >= 1 else "⏳"
+            base_label = f"{badge} [{issue_code}] {title} - {status} (H+{days}h {hours}j {minutes}m)"
             render_followup_section(
                 issue_code,
                 current_user_email,
@@ -716,38 +816,6 @@ def render_ticket_list_page(
                 saved_phone_map=saved_phone_map,
                 base_label=base_label,
             )
-
-
-def page_stale(current_user_email):
-    render_ticket_list_page(
-        current_user_email,
-        page_title="Tiket Mangkrak (> 24 Jam)",
-        page_description=(
-            "Tiket yang statusnya belum berubah selama 24 jam atau lebih sejak "
-            "terakhir diubah — perlu segera di-follow-up ke reporter."
-        ),
-        min_hours=24,
-        max_hours=None,
-        key_prefix="stale",
-        telegram_title="Tiket Mangkrak > 24 Jam",
-        empty_message="Tidak ada tiket yang mangkrak lebih dari 24 jam untuk status ini.",
-    )
-
-
-def page_warning(current_user_email):
-    render_ticket_list_page(
-        current_user_email,
-        page_title="Tiket Warning (< 24 Jam)",
-        page_description=(
-            "Tiket yang statusnya belum berubah kurang dari 24 jam — belum mangkrak, "
-            "tapi mulai perlu dipantau sebelum lewat 24 jam."
-        ),
-        min_hours=0,
-        max_hours=24,
-        key_prefix="warning",
-        telegram_title="Tiket Warning < 24 Jam",
-        empty_message="Tidak ada tiket di bawah 24 jam untuk status ini.",
-    )
 
 
 HISTORY_PAGE_SIZE = 10
@@ -1245,14 +1313,8 @@ def main():
         ],
         "Follow Up": [
             st.Page(
-                lambda: page_warning(user["email"]),
-                title="Tiket Warning (< 24 Jam)",
-                icon="⏳",
-                url_path="warning",
-            ),
-            st.Page(
-                lambda: page_stale(user["email"]),
-                title="Tiket Mangkrak",
+                lambda: page_followup(user["email"]),
+                title="Tiket Mangkrak & Warning",
                 icon="🔥",
                 url_path="mangkrak",
             ),
