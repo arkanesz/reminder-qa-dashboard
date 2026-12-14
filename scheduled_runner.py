@@ -43,7 +43,9 @@ def run_reminder():
 
 def run_report():
     try:
-        rows = run_query(generate_report.QUERY)
+        rows = run_query(
+            generate_report.QUERY, {"statuses": tuple(generate_report.DEFAULT_STATUSES)}
+        )
         if not rows:
             print("Report Rekap: tidak ada tiket, skip kirim.")
             backend.log_auto_send("report", 0, "skipped_no_tickets")
