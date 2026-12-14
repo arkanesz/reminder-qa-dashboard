@@ -618,6 +618,7 @@ def page_report():
 
 
 DASHBOARD_STATUS_OPTIONS = check_stale_tickets.ALL_STALE_STATUSES + ["Done QA"]
+FOLLOWUP_STATUS_OPTIONS = ["Ready For QA", "In QA", "Pending QA", "Code Review", "Checking", "Done QA"]
 
 
 def page_done_qa():
@@ -708,8 +709,8 @@ def page_followup(current_user_email):
 
     selected_statuses = st.multiselect(
         "Filter status",
-        DASHBOARD_STATUS_OPTIONS,
-        default=DASHBOARD_STATUS_OPTIONS,
+        FOLLOWUP_STATUS_OPTIONS,
+        default=FOLLOWUP_STATUS_OPTIONS,
         key=f"statuses_{key_prefix}",
     )
     if not selected_statuses:
