@@ -617,8 +617,7 @@ def page_report():
                 st.markdown(f"- [{issue_code}] {title} ({label}) - {status}")
 
 
-DASHBOARD_STATUS_OPTIONS = check_stale_tickets.ALL_STALE_STATUSES + ["Done QA"]
-FOLLOWUP_STATUS_OPTIONS = ["Ready For QA", "In QA", "Pending QA", "Code Review", "Checking", "Done QA"]
+DASHBOARD_STATUS_OPTIONS = ["Ready For QA", "In QA", "Pending QA", "Code Review", "Checking", "Done QA"]
 
 
 def page_done_qa():
@@ -709,8 +708,8 @@ def page_followup(current_user_email):
 
     selected_statuses = st.multiselect(
         "Filter status",
-        FOLLOWUP_STATUS_OPTIONS,
-        default=FOLLOWUP_STATUS_OPTIONS,
+        DASHBOARD_STATUS_OPTIONS,
+        default=DASHBOARD_STATUS_OPTIONS,
         key=f"statuses_{key_prefix}",
     )
     if not selected_statuses:
