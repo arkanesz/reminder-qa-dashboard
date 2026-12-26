@@ -1,3 +1,4 @@
+import html
 import re
 import urllib.parse
 from collections import defaultdict
@@ -166,32 +167,85 @@ STATUS_COLOR_QUERY = """
 SELECT DISTINCT ON (ws.name) ws.name, ws.color
 FROM workflow_statuses ws
 LEFT JOIN issues i ON i.status_id = ws.id AND i.deleted_at IS NULL
-WHERE ws.deleted_at IS NULL AND ws.name IN %(statuses)s AND ws.color IS NOT NULL
+WHERE ws.deleted_at IS NULL AND ws.color IS NOT NULL
 GROUP BY ws.name, ws.color
 ORDER BY ws.name, count(i.id) DESC
 """
 
-HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+# Status names go into CSS selectors; skip any that could break out of one.
+SAFE_STATUS_RE = re.compile(r"^[\w .()/&-]+$")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def cached_status_colors(statuses):
-    rows = common.run_query(STATUS_COLOR_QUERY, {"statuses": tuple(statuses)})
-    return {name: color for name, color in rows if HEX_COLOR_RE.match(color or "")}
+def cached_status_colors():
+    rows = common.run_query(STATUS_COLOR_QUERY)
+    return {
+        name: color
+        for name, color in rows
+        if HEX_COLOR_RE.match(color or "") and SAFE_STATUS_RE.match(name or "")
+    }
+
+
+def status_colors():
+    try:
+        return cached_status_colors()
+    except Exception:
+        return {}  # Colors are cosmetic; never block a page on them.
+
+
+def status_slug(status):
+    return re.sub(r"[^a-z0-9]+", "_", (status or "").lower()).strip("_")
 
 
 def status_box_key(status):
-    return "status_box_" + re.sub(r"[^a-z0-9]+", "_", status.lower()).strip("_")
+    return "status_box_" + status_slug(status)
 
 
-def inject_status_box_colors(colors):
-    rules = "\n".join(
-        f".st-key-{status_box_key(status)} {{"
-        f" border-left: 6px solid {color} !important;"
-        f" background: color-mix(in srgb, {color} 12%, transparent); }}"
-        for status, color in colors.items()
+def status_expander_key(status, ident):
+    # "__" can't occur inside a slug, so "stx_done__" never matches "stx_done_qa__".
+    return f"stx_{status_slug(status)}__{re.sub(r'[^A-Za-z0-9]+', '_', ident)}"
+
+
+def readable_text_color(hex_color):
+    h = hex_color.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
+    return "#1f2937" if (0.299 * r + 0.587 * g + 0.114 * b) > 160 else "#ffffff"
+
+
+def status_badge(status):
+    color = status_colors().get(status)
+    label = html.escape(status or "-")
+    if not color:
+        return f"<code>{label}</code>"
+    return (
+        f'<span style="background:{color};color:{readable_text_color(color)};'
+        f"padding:1px 8px;border-radius:10px;font-size:0.85em;white-space:nowrap\">{label}</span>"
     )
-    st.markdown(f"<style>{rules}</style>", unsafe_allow_html=True)
+
+
+def inject_status_styles():
+    rules = []
+    for status, color in status_colors().items():
+        slug = status_slug(status)
+        fg = readable_text_color(color)
+        rules.append(
+            f".st-key-status_box_{slug} {{ border-left: 6px solid {color} !important;"
+            f" background: color-mix(in srgb, {color} 12%, transparent); }}"
+        )
+        rules.append(
+            f'[class*="st-key-stx_{slug}__"] details {{ border-left: 5px solid {color} !important; }}'
+        )
+        rules.append(
+            f'[data-testid="stMultiSelect"] span[data-tag][aria-label="{status}"],'
+            f' [data-testid="stMultiSelect"] span[data-tag][aria-label="{status}"] button'
+            f" {{ background-color: {color} !important; color: {fg} !important; }}"
+        )
+    if rules:
+        # In the sidebar so the empty style element adds no gap to the page itself.
+        st.sidebar.markdown(f"<style>{' '.join(rules)}</style>", unsafe_allow_html=True)
 
 
 def clear_proof_state():
@@ -501,7 +555,8 @@ def render_followup_section(
         label = base_label
         if followed_up_today(proofs, wa_log):
             label = f":green[✅ Sudah follow-up hari ini] — {label}"
-        with st.expander(label):
+        status = (wa_context or {}).get("status")
+        with st.expander(label, key=status_expander_key(status, issue_code) if status else None):
             body()
     else:
         body()
@@ -601,7 +656,7 @@ def page_reminder():
                 links = statuses.get(status)
                 if not links:
                     continue
-                st.markdown(f"**[{status}]**")
+                st.markdown(status_badge(status), unsafe_allow_html=True)
                 for project_key, key_num, issue_link in links:
                     st.markdown(f"- [{project_key}-{key_num}]({issue_link})")
 
@@ -658,7 +713,11 @@ def page_report():
         with st.expander(f"{reporter} (Total: {', '.join(parts)})", expanded=True):
             for issue_code, title, total_subtasks, status in tickets:
                 label = f"{total_subtasks} Subtask" if total_subtasks else "1 Tiket Utama"
-                st.markdown(f"- [{issue_code}] {title} ({label}) - {status}")
+                st.markdown(
+                    f"- [{html.escape(issue_code)}] {html.escape(title or '')} ({label}) "
+                    f"{status_badge(status)}",
+                    unsafe_allow_html=True,
+                )
 
 
 DASHBOARD_STATUS_OPTIONS = ["Ready For QA", "In QA", "Pending QA", "Code Review", "Checking", "Done QA"]
@@ -713,7 +772,7 @@ def page_done_qa():
                 label = f":green[✅ Sudah komen] — [{issue_code}] {title}"
             else:
                 label = f":orange[⚠️ Belum komen] — [{issue_code}] {title}"
-            with st.expander(label):
+            with st.expander(label, key=status_expander_key("Done QA", f"doneqa_{issue_code}")):
                 st.markdown(f"[Buka tiket]({issue_link})")
                 st.write(f"Jadi Done QA: {status_wib} WIB")
                 if commented:
@@ -916,9 +975,9 @@ def page_history(current_user_email):
             title, status, issue_link = info
             label = f"[{issue_code}] {title} — Status saat ini: {status}"
         else:
-            issue_link = None
+            status, issue_link = None, None
             label = f"[{issue_code}] (tiket tidak ditemukan di Tulip, mungkin sudah dihapus)"
-        with st.expander(label):
+        with st.expander(label, key=status_expander_key(status, f"hist_{issue_code}") if status else None):
             if issue_link:
                 st.markdown(f"[Buka tiket]({issue_link})")
             render_followup_section(
@@ -944,12 +1003,6 @@ def page_history(current_user_email):
 
 
 def page_summary():
-    # Injected first so the empty style element doesn't leave a gap between the boxes.
-    try:
-        inject_status_box_colors(cached_status_colors(tuple(DASHBOARD_STATUS_OPTIONS)))
-    except Exception:
-        pass  # Colors are cosmetic; never block the summary on them.
-
     st.header("Summary")
     st.caption("Ringkasan jumlah tiket per status, total per reporter.")
 
@@ -1013,7 +1066,7 @@ def page_summary():
 
     for status in selected_statuses:
         reporter_data = by_status.get(status, {})
-        with st.expander(f"Lihat per reporter — {status}"):
+        with st.expander(f"Lihat per reporter — {status}", key=status_expander_key(status, "summary")):
             if reporter_data:
                 reporters_sorted = sorted(reporter_data.items())
                 for i in range(0, len(reporters_sorted), 4):
@@ -1225,8 +1278,9 @@ def render_weekly_flow():
             st.write(f"**{HARI_ID[d.weekday()]}, {d.strftime('%d %b')}** (sudah {age} hari)")
             for code, (reporter, link, subs, hours, status) in stuck[d].items():
                 st.markdown(
-                    f"- [{code}]({link}) `{status}` — {reporter or '(Tanpa Reporter)'} "
-                    f"· {subs} subtask · {hours} SH"
+                    f"- [{code}]({link}) {status_badge(status)} — "
+                    f"{html.escape(reporter or '(Tanpa Reporter)')} · {subs} subtask · {hours} SH",
+                    unsafe_allow_html=True,
                 )
 
 
@@ -1385,6 +1439,7 @@ def main():
         return
 
     user = st.session_state.user
+    inject_status_styles()
     st.sidebar.write(f"Login sebagai **{user['name']}**")
     st.sidebar.caption(user["email"])
     if st.sidebar.button("Logout"):
