@@ -3,6 +3,8 @@ import urllib.parse
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 
+import altair as alt
+import pandas as pd
 import streamlit as st
 
 import common
@@ -955,13 +957,28 @@ def page_summary():
         total_main = sum(len(v) for v in reporter_data.values())
         total_subtask = sum(sum(t for t in v if t) for v in reporter_data.values())
 
+        # Bare number: with six status boxes side by side "N Tiket" gets cut off.
         with col, st.container(border=True):
             st.metric(
                 status,
-                f"{total_main} Tiket",
+                total_main,
                 f"{total_subtask} Subtask",
                 delta_color="off",
             )
+
+    if selected_statuses:
+        st.bar_chart(
+            [
+                {"Status": status, "Tiket": sum(len(v) for v in by_status.get(status, {}).values())}
+                for status in selected_statuses
+            ],
+            x="Status",
+            y="Tiket",
+            x_label="",
+            y_label="Jumlah tiket parent",
+            sort=False,
+            height=280,
+        )
 
     for status in selected_statuses:
         reporter_data = by_status.get(status, {})
@@ -1098,6 +1115,50 @@ def render_weekly_flow():
     def avg_cell(bucket):
         avg_n, avg_subs, avg_hours = averages(bucket)
         return f"{fmt(avg_n)} ({fmt(avg_subs)} subtask · {fmt(avg_hours)} SH)"
+
+    if len(days) > 1:
+        series = {"Masuk Ready For QA": ready, "Jadi Done QA": done, "Ngambang": stuck}
+        # Plain-text day labels in an explicit order: real dates get shifted a day by the
+        # server/browser timezone conversion, and a time axis adds ticks like "12 PM".
+        label_fmt = "%d %b" if first_day.year == last_day.year else "%d %b %Y"
+        day_labels = [d.strftime(label_fmt) for d in days]
+        flow_df = pd.DataFrame(
+            [
+                {
+                    "Tanggal": d.strftime(label_fmt),
+                    "Hari": f"{HARI_ID[d.weekday()]}, {d.strftime('%d %b %Y')}",
+                    "Kategori": label,
+                    "Jumlah": len(bucket[d]),
+                }
+                for d in days
+                for label, bucket in series.items()
+            ]
+        )
+        flow_chart = (
+            alt.Chart(flow_df)
+            .mark_line(point=True)
+            .encode(
+                x=alt.X(
+                    "Tanggal:O",
+                    sort=day_labels,
+                    title=None,
+                    axis=alt.Axis(labelAngle=0 if len(days) <= 10 else -45),
+                ),
+                y=alt.Y("Jumlah:Q", title="Jumlah tiket parent"),
+                color=alt.Color(
+                    "Kategori:N",
+                    scale=alt.Scale(domain=list(series), range=["#3b82f6", "#22c55e", "#f97316"]),
+                    legend=alt.Legend(orient="bottom", title=None),
+                ),
+                tooltip=[
+                    alt.Tooltip("Hari:N", title="Tanggal"),
+                    alt.Tooltip("Kategori:N"),
+                    alt.Tooltip("Jumlah:Q"),
+                ],
+            )
+            .properties(height=300)
+        )
+        st.altair_chart(flow_chart, width="stretch")
 
     table = [
         {
