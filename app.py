@@ -161,6 +161,38 @@ ORDER BY ia.created_at
 
 HARI_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
+# A status name can carry a different color per workflow; take the one most tickets use.
+STATUS_COLOR_QUERY = """
+SELECT DISTINCT ON (ws.name) ws.name, ws.color
+FROM workflow_statuses ws
+LEFT JOIN issues i ON i.status_id = ws.id AND i.deleted_at IS NULL
+WHERE ws.deleted_at IS NULL AND ws.name IN %(statuses)s AND ws.color IS NOT NULL
+GROUP BY ws.name, ws.color
+ORDER BY ws.name, count(i.id) DESC
+"""
+
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_status_colors(statuses):
+    rows = common.run_query(STATUS_COLOR_QUERY, {"statuses": tuple(statuses)})
+    return {name: color for name, color in rows if HEX_COLOR_RE.match(color or "")}
+
+
+def status_box_key(status):
+    return "status_box_" + re.sub(r"[^a-z0-9]+", "_", status.lower()).strip("_")
+
+
+def inject_status_box_colors(colors):
+    rules = "\n".join(
+        f".st-key-{status_box_key(status)} {{"
+        f" border-left: 6px solid {color} !important;"
+        f" background: color-mix(in srgb, {color} 12%, transparent); }}"
+        for status, color in colors.items()
+    )
+    st.markdown(f"<style>{rules}</style>", unsafe_allow_html=True)
+
 
 def clear_proof_state():
     for key in list(st.session_state.keys()):
@@ -912,6 +944,12 @@ def page_history(current_user_email):
 
 
 def page_summary():
+    # Injected first so the empty style element doesn't leave a gap between the boxes.
+    try:
+        inject_status_box_colors(cached_status_colors(tuple(DASHBOARD_STATUS_OPTIONS)))
+    except Exception:
+        pass  # Colors are cosmetic; never block the summary on them.
+
     st.header("Summary")
     st.caption("Ringkasan jumlah tiket per status, total per reporter.")
 
@@ -965,7 +1003,7 @@ def page_summary():
         row_statuses = selected_statuses[row_start : row_start + 3]
         for col, status in zip(st.columns(3), row_statuses):
             total_main, total_subtask, total_hours = summarize(by_status.get(status, {}).values())
-            with col, st.container(border=True):
+            with col, st.container(border=True, key=status_box_key(status)):
                 st.metric(
                     status,
                     f"{total_main} Tiket",
