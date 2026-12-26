@@ -957,11 +957,10 @@ def page_summary():
         total_main = sum(len(v) for v in reporter_data.values())
         total_subtask = sum(sum(t for t in v if t) for v in reporter_data.values())
 
-        # Bare number: with six status boxes side by side "N Tiket" gets cut off.
         with col, st.container(border=True):
             st.metric(
                 status,
-                total_main,
+                f"{total_main} Tiket",
                 f"{total_subtask} Subtask",
                 delta_color="off",
             )
