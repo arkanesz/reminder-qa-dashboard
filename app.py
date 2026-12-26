@@ -966,20 +966,6 @@ def page_summary():
                 delta_color="off",
             )
 
-    if selected_statuses:
-        st.bar_chart(
-            [
-                {"Status": status, "Tiket": sum(len(v) for v in by_status.get(status, {}).values())}
-                for status in selected_statuses
-            ],
-            x="Status",
-            y="Tiket",
-            x_label="",
-            y_label="Jumlah tiket parent",
-            sort=False,
-            height=280,
-        )
-
     for status in selected_statuses:
         reporter_data = by_status.get(status, {})
         with st.expander(f"Lihat per reporter — {status}"):
