@@ -98,7 +98,17 @@ SELECT
     WHERE sub.parent_issue_id = i.id
   ) AS total_subtasks,
   us1.name AS reporter,
-  wfstat.name AS status
+  wfstat.name AS status,
+  CASE
+    WHEN EXISTS (
+      SELECT 1 FROM issues sub WHERE sub.parent_issue_id = i.id AND sub.deleted_at IS NULL
+    )
+    THEN (
+      SELECT COALESCE(SUM(sub.story_points), 0) FROM issues sub
+      WHERE sub.parent_issue_id = i.id AND sub.deleted_at IS NULL
+    )
+    ELSE COALESCE(i.story_points, 0)
+  END AS story_hour
 FROM issues i
 LEFT JOIN issues parent ON parent.id = i.parent_issue_id
 LEFT JOIN projects p ON i.project_id = p.id
@@ -931,39 +941,37 @@ def page_summary():
     ]
 
     by_status = defaultdict(lambda: defaultdict(list))
-    for total_subtasks, reporter, status in rows:
+    for total_subtasks, reporter, status, story_hour in rows:
         reporter = reporter or "(Tanpa Reporter)"
-        by_status[status][reporter].append(total_subtasks)
+        by_status[status][reporter].append((total_subtasks or 0, story_hour or 0))
 
-    grand_total_main = sum(
-        len(v) for reporter_data in by_status.values() for v in reporter_data.values()
-    )
-    grand_total_subtask = sum(
-        sum(t for t in v if t)
-        for reporter_data in by_status.values()
-        for v in reporter_data.values()
+    def summarize(ticket_lists):
+        tickets = [t for v in ticket_lists for t in v]
+        return len(tickets), sum(t[0] for t in tickets), sum(t[1] for t in tickets)
+
+    grand_main, grand_subtask, grand_hours = summarize(
+        v for reporter_data in by_status.values() for v in reporter_data.values()
     )
     with st.container(border=True):
         st.metric(
             "Total Semua Status",
-            f"{grand_total_main} Tiket",
-            f"{grand_total_subtask} Subtask",
+            f"{grand_main} Tiket",
+            f"{grand_subtask} Subtask · {grand_hours} SH",
             delta_color="off",
         )
 
-    status_cols = st.columns(len(selected_statuses)) if selected_statuses else []
-    for col, status in zip(status_cols, selected_statuses):
-        reporter_data = by_status.get(status, {})
-        total_main = sum(len(v) for v in reporter_data.values())
-        total_subtask = sum(sum(t for t in v if t) for v in reporter_data.values())
-
-        with col, st.container(border=True):
-            st.metric(
-                status,
-                f"{total_main} Tiket",
-                f"{total_subtask} Subtask",
-                delta_color="off",
-            )
+    # Three boxes per row: six side by side cut off "N Tiket" and the subtask/SH line.
+    for row_start in range(0, len(selected_statuses), 3):
+        row_statuses = selected_statuses[row_start : row_start + 3]
+        for col, status in zip(st.columns(3), row_statuses):
+            total_main, total_subtask, total_hours = summarize(by_status.get(status, {}).values())
+            with col, st.container(border=True):
+                st.metric(
+                    status,
+                    f"{total_main} Tiket",
+                    f"{total_subtask} Subtask · {total_hours} SH",
+                    delta_color="off",
+                )
 
     for status in selected_statuses:
         reporter_data = by_status.get(status, {})
@@ -973,12 +981,11 @@ def page_summary():
                 for i in range(0, len(reporters_sorted), 4):
                     chunk = reporters_sorted[i : i + 4]
                     cols = st.columns(4)
-                    for c, (reporter, subtask_list) in zip(cols, chunk):
-                        main_count = len(subtask_list)
-                        subtask_count = sum(t for t in subtask_list if t)
+                    for c, (reporter, tickets) in zip(cols, chunk):
+                        main_count, subtask_count, hours = summarize([tickets])
                         with c:
                             st.write(f"**{reporter}**")
-                            st.caption(f"{main_count} tiket, {subtask_count} subtask")
+                            st.caption(f"{main_count} tiket, {subtask_count} subtask, {hours} SH")
             else:
                 st.caption("Tidak ada tiket.")
 
